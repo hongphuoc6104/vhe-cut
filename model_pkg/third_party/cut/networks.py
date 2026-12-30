@@ -35,7 +35,7 @@ class Upsample(nn.Module):
 
     def forward(self, inp):
         ret_val = F.conv_transpose2d(self.pad(inp), self.filt, stride=2, padding=2, groups=inp.shape[1])[:, :, 1:, 1:]
-        return ret_val[:, :, :-1, :-1]
+        return ret_val[:, :, :-1, :-1].contiguous()
 
 
 def init_weights(net, init_gain):
@@ -94,7 +94,7 @@ class PatchSampleF(nn.Module):
             else:
                 patch_id = np.random.permutation(feat_reshape.shape[1])[:num_patches]
                 patch_id = torch.as_tensor(patch_id, dtype=torch.long, device=feat.device)
-            x_sample = feat_reshape[:, patch_id, :].flatten(0, 1)
+            x_sample = feat_reshape[:, patch_id, :].flatten(0, 1).contiguous()
             x_sample = getattr(self, 'mlp_%d' % feat_id)(x_sample)
             return_ids.append(patch_id)
             return_feats.append(self.l2norm(x_sample))

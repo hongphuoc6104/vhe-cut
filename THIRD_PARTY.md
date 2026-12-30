@@ -17,7 +17,10 @@
 
 Changes: comments removed; networks, losses and options that this configuration does not use
 removed; device selection by CUDA index replaced by an explicit device. The StyleGAN2 networks
-are not included. Losses, layers, initialization, optimizers and the update order are unchanged.
+are not included. Three tensors are made contiguous in memory (the cropped output of `Upsample`,
+the sampled patches in `PatchSampleF`, the transposed features in `PatchNCELoss`), because a
+convolution on Apple MPS returned wrong values for a non-contiguous input; the values themselves do
+not change. Losses, layers, initialization, optimizers and the update order are unchanged.
 
 ## Python packages
 

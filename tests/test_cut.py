@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 
 from model_pkg import adapter, device_check, trainer
 from model_pkg.settings import MILESTONE_FILES, protocol_config
+from model_pkg.third_party.cut import networks
 
 torch.set_num_threads(2)
 OPENED = []
@@ -205,6 +206,32 @@ class TestCut(unittest.TestCase):
         res["after"]["G"][3][0] = float("nan")
         res["ema_after"][next(iter(res["ema_after"]))].view(-1)[0] = float("nan")
         self.assertTrue(all(np.isnan(x) for x in device_check.update_errors(res)))
+
+    def test_upsample_output_is_contiguous(self):
+        for size in (16, 17):
+            layer = networks.Upsample(8)
+            self.assertTrue(layer(torch.rand(2, 8, size, size)).is_contiguous())
+
+    def test_products_receive_contiguous_tensors(self):
+        seen, wrong = set(), set()
+
+        def watch(owner, name):
+            real = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                seen.add(name)
+                for i, value in enumerate((*args, *kwargs.values())):
+                    if torch.is_tensor(value) and not value.is_contiguous():
+                        wrong.add((name, i, tuple(value.shape)))
+                return real(*args, **kwargs)
+
+            return mock.patch.object(owner, name, call)
+
+        functional = torch.nn.functional
+        with watch(functional, "conv2d"), watch(functional, "conv_transpose2d"), watch(functional, "linear"), watch(torch, "bmm"):
+            device_check.one_step(torch.device("cpu"))
+        self.assertEqual(seen, {"conv2d", "conv_transpose2d", "linear", "bmm"})
+        self.assertEqual(wrong, set())
 
     def test_no_direct_device_calls(self):
         for path in (ROOT / "model_pkg").rglob("*.py"):
