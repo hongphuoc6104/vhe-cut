@@ -23,6 +23,8 @@ macOS chỉ cho GPU dùng một phần bộ nhớ máy, khoảng 2/3 đến 3/4.
 
 Trên A100 mỗi fold mất 4,6 giờ. Thời gian trên Mac chưa đo; `kiem_tra.py` sẽ ước tính trên chính máy đó.
 
+Máy Mac ít bộ nhớ (16 đến 24 GB) chỉ dùng để thử mã: làm theo [THU_TREN_MAC_IT_BO_NHO.md](THU_TREN_MAC_IT_BO_NHO.md), không theo các bước dưới đây.
+
 ## Cài đặt
 
 Mở Terminal trong thư mục `vhe-cut`:
