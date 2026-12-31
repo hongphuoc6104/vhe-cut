@@ -4,6 +4,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn import init
 
+from shared.linear import SafeLinear
+
 
 def get_filter(weights):
     a = np.array(weights)
@@ -76,7 +78,7 @@ class PatchSampleF(nn.Module):
 
     def create_mlp(self, feats):
         for mlp_id, feat in enumerate(feats):
-            mlp = nn.Sequential(nn.Linear(feat.shape[1], self.nc), nn.ReLU(), nn.Linear(self.nc, self.nc))
+            mlp = nn.Sequential(SafeLinear(feat.shape[1], self.nc), nn.ReLU(), SafeLinear(self.nc, self.nc))
             setattr(self, 'mlp_%d' % mlp_id, mlp)
         init_weights(self, self.init_gain)
         self.to(feats[0].device)
