@@ -2,7 +2,7 @@ from pathlib import Path
 
 from model_pkg.settings import MILESTONE_FILES, TOTAL_STEPS, protocol_config
 
-RETURN_FILES = MILESTONE_FILES + ("log.jsonl",)
+RETURN_FILES = MILESTONE_FILES + ("log.jsonl", "non_finite.json")
 
 
 def get_model_spec():
@@ -13,6 +13,7 @@ def get_model_spec():
         "min_disk_gb": 10.0,
         "total_steps": TOTAL_STEPS,
         "precision": "float32",
+        "checkpoint_milestones": list(MILESTONE_FILES),
     }
 
 
@@ -35,18 +36,18 @@ def preflight_check(repo_root, weights_dir, device="auto", allow_cpu_test=False)
     try:
         dev = resolve_device(device)
         if dev.type == "cpu" and not allow_cpu_test:
-            raise RuntimeError("không có GPU; CPU chỉ dùng để kiểm thử.")
+            raise RuntimeError("No GPU found; CPU is allowed for tests only.")
         res = one_step(dev)
         adam_err, ema_err = update_errors(res)
     except (RuntimeError, NotImplementedError, TypeError) as exc:
         return {
             "ok": False,
-            "messages": [f"LỖI khi chạy thử một bước của CUT trên thiết bị: {type(exc).__name__}: {exc}"],
+            "messages": [f"ERROR running one CUT step on device: {type(exc).__name__}: {exc}"],
         }
     ok = adam_err < 1e-2 and ema_err < 1e-6
-    messages = [f"Thiết bị {dev.type}: Adam lệch {adam_err:.2e} lần lr, trung bình trượt lệch {ema_err:.2e}."]
+    messages = [f"Device {dev.type}: Adam err {adam_err:.2e}x lr, EMA err {ema_err:.2e}."]
     if not ok:
-        messages.append("LỖI: GPU cập nhật trọng số sai so với công thức. Hãy cập nhật macOS và PyTorch đúng bản khóa rồi kiểm tra lại.")
+        messages.append("ERROR: GPU weight update mismatch against reference formula. Check macOS and locked PyTorch version.")
     return {"ok": ok, "messages": messages}
 
 

@@ -44,7 +44,7 @@ TEST_KEYS = ("total_steps", "milestone_every", "crop", "save_every", "save_secon
 
 def protocol_config(fold):
     if isinstance(fold, bool) or not isinstance(fold, int) or not 0 <= fold <= 4:
-        raise ValueError(f"Chỉ số fold phải nằm trong khoảng 0..4, nhận: {fold!r}")
+        raise ValueError(f"Fold must be an integer in 0..4, got {fold!r}.")
     return {
         "fold": fold,
         "seed": 2026 + fold,

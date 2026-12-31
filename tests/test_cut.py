@@ -90,7 +90,7 @@ class TestCut(unittest.TestCase):
     def test_same_as_original(self):
         source = os.environ.get("VHE_CUT_ORIGINAL")
         if not source:
-            self.skipTest("VHE_CUT_ORIGINAL chưa đặt")
+            self.skipTest("VHE_CUT_ORIGINAL not set")
         out = self.base / "original"
         cmd = [sys.executable, "-c", RUN_ORIGINAL,
                str(Path(source) / "train_matched.py"), "--family", "cut", "--repo", str(Path(source) / "cut"),
@@ -109,19 +109,17 @@ class TestCut(unittest.TestCase):
         for k in ("G_GAN", "D_real", "D_fake", "G", "NCE", "NCE_Y", "lr"):
             diffs["loss_" + k] = abs(mine[k] - theirs[k])
         self.assertTrue(np.array_equal(a["rng"]["numpy"][1], b["np_rng"][1]))
-        print("\nLệch so với bản gốc:", json.dumps(diffs), flush=True)
         self.assertLessEqual(float(np.max(list(diffs.values()))), 1e-6)
 
     def test_resume_equals_uninterrupted(self):
         part = self.base / "part"
         first = adapter.run_training(0, self.bank, part, device_str="cpu", stop_after_steps=3, test_overrides=SMALL)
         self.assertEqual((first["final_step"], first["completed"]), (3, False))
-        (part / "latest.pt").write_bytes(b"hong")
+        (part / "latest.pt").write_bytes(b"corrupt")
         second = adapter.run_training(0, self.bank, part, device_str="cpu", test_overrides=SMALL)
         self.assertTrue(second["completed"])
         a, b = load(self.full / "latest.pt"), load(part / "latest.pt")
         diff = max(largest(a[k], b[k]) for k in ("nets", "ema", "opts"))
-        print("\nLệch giữa ngắt rồi chạy tiếp và chạy liền:", diff, flush=True)
         self.assertEqual(diff, 0.0)
         self.assertTrue(torch.equal(a["rng"]["torch"], b["rng"]["torch"]))
         self.assertTrue(np.array_equal(a["rng"]["numpy"][1], b["rng"]["numpy"][1]))
@@ -162,6 +160,8 @@ class TestCut(unittest.TestCase):
             with self.assertRaisesRegex(FloatingPointError, "NaN/Inf"):
                 adapter.run_training(0, self.bank, run, device_str="cpu", test_overrides=SMALL)
         self.assertEqual((run / "latest.pt").read_bytes(), before)
+        self.assertTrue((run / "non_finite.json").is_file())
+        self.assertIn(run / "non_finite.json", adapter.list_return_artifacts(run))
 
     def test_ctrl_c_saves_then_stops(self):
         run = self.base / "stop"
@@ -185,13 +185,13 @@ class TestCut(unittest.TestCase):
         self.assertEqual(MILESTONE_FILES[0], "gen_010250_ema.pt")
         self.assertEqual(MILESTONE_FILES[-1], "gen_041000_raw.pt")
         self.assertEqual(len(MILESTONE_FILES), 8)
+        self.assertEqual(adapter.get_model_spec()["checkpoint_milestones"], list(MILESTONE_FILES))
         self.assertEqual(trainer.lr_at(20499, 41000, 2e-4), 2e-4)
         self.assertAlmostEqual(trainer.lr_at(30750, 41000, 2e-4), 1e-4)
         self.assertEqual(trainer.lr_at(41000, 41000, 2e-4), 0.0)
 
     def test_preflight_and_parity(self):
         res = adapter.preflight_check(ROOT, ROOT, device="cpu", allow_cpu_test=True)
-        print("\n" + "\n".join(res["messages"]), flush=True)
         self.assertTrue(res["ok"])
         out = adapter.parity_tensors(torch.device("cpu"))
         self.assertTrue(all(t.dtype == torch.float32 and bool(torch.isfinite(t).all()) for t in out.values()))

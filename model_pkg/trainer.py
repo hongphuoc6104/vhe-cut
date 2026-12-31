@@ -14,7 +14,7 @@ import torch
 from model_pkg.data import BankSteps, make_loader
 from model_pkg.settings import KINDS, TEST_KEYS, model_options, protocol_config
 from model_pkg.third_party.cut.cut_model import CUTModel
-from shared.atomic_io import atomic_torch_save
+from shared.atomic_io import atomic_torch_save, atomic_write_json
 from shared.device import peak_memory_gb, pick_device, reset_peak_memory, rng_state, seed_all, set_rng_state, synchronize
 
 SAVE_EVERY = 500
@@ -61,7 +61,7 @@ def resolve_device(device_str):
         return torch.device("cpu")
     device = pick_device(allow_cpu=False)
     if device_str not in ("auto", device.type):
-        raise RuntimeError(f"Thiết bị yêu cầu là {device_str} nhưng máy này có {device.type}.")
+        raise RuntimeError(f"Requested device {device_str} but this machine has {device.type}.")
     return device
 
 
@@ -89,7 +89,7 @@ def restore(model, ema, state, device):
     for k, v in state["ema"].items():
         ema[k] = v.detach().to(device=device).clone()
     if len(state["opts"]) != len(model.optimizers):
-        raise RuntimeError("Checkpoint thiếu trạng thái của một bộ tối ưu.")
+        raise RuntimeError("Checkpoint is missing an optimizer state.")
     for o, sd in zip(model.optimizers, state["opts"]):
         o.load_state_dict(sd)
     set_rng_state(state["rng"], device)
@@ -106,10 +106,10 @@ def load_latest(run_dir):
             return torch.load(path, map_location="cpu", weights_only=False)
         except Exception as exc:
             failures.append(f"{name}: {type(exc).__name__}")
-            print(f"CẢNH BÁO: không đọc được {name}, thử bản lưu trước đó.", flush=True)
+            print(f"WARNING: failed to read {name}, trying previous checkpoint.", flush=True)
     if failures:
         raise RuntimeError(
-            "Không đọc được checkpoint nào (" + "; ".join(failures) + "). Hãy gửi thư mục runs của fold này cho nhóm, không xóa.")
+            "Failed to read any checkpoint (" + "; ".join(failures) + "). Keep the runs directory intact for review.")
     return None
 
 
@@ -122,21 +122,23 @@ def save_latest(run_dir, state):
     os.replace(fresh, latest)
 
 
-def assert_finite(model, ema, losses, step):
+def assert_finite(run_dir, model, ema, losses, step):
     bad = [f"{k}={v}" for k, v in losses.items() if not math.isfinite(v)]
     if not bad:
         for n in model.model_names:
             flags = [torch.isfinite(p.detach()).all() for p in getattr(model, "net" + n).parameters()]
             if not bool(torch.stack(flags).all()):
-                bad.append(f"trọng số net{n}")
+                bad.append(f"net{n} weights")
         flags = [torch.isfinite(v).all() for v in ema.values()]
         if not bool(torch.stack(flags).all()):
-            bad.append("trung bình trượt")
+            bad.append("EMA weights")
     if bad:
+        detail = ", ".join(bad)
+        atomic_write_json(run_dir / "non_finite.json", {"step": step, "detail": detail})
         raise FloatingPointError(
-            f"DỪNG: giá trị không hữu hạn (NaN/Inf) ở bước {step}: {', '.join(bad)}. "
-            "Checkpoint tốt gần nhất vẫn được giữ trong latest.pt. "
-            "Không đổi thiết lập; hãy gửi log.jsonl cho nhóm.")
+            f"STOP: non-finite values (NaN/Inf) at step {step}: {detail}. "
+            "Last valid checkpoint preserved in latest.pt. "
+            "Do not change settings; keep log.jsonl and non_finite.json for review.")
 
 
 def trim_log(path, step):
@@ -168,7 +170,7 @@ class StopRequest:
         if self.hit:
             raise KeyboardInterrupt
         self.hit = True
-        print("Đã nhận lệnh dừng: chạy nốt bước này, lưu checkpoint rồi thoát.", flush=True)
+        print("Stop requested: finishing current step, saving checkpoint, then exiting.", flush=True)
 
     def __enter__(self):
         if threading.current_thread() is threading.main_thread():
@@ -187,10 +189,10 @@ def resolve_protocol(fold, device, test_overrides):
     save_every, save_seconds = SAVE_EVERY, SAVE_SECONDS
     if test_overrides:
         if device.type != "cpu":
-            raise ValueError("Từ chối: test_overrides chỉ dùng cho kiểm thử trên CPU.")
+            raise ValueError("Refused: test_overrides is allowed on CPU only.")
         unknown = sorted(set(test_overrides) - set(TEST_KEYS))
         if unknown:
-            raise ValueError(f"Từ chối thay đổi thiết lập đóng băng: {', '.join(unknown)}")
+            raise ValueError(f"Refused: cannot override frozen settings: {', '.join(unknown)}")
         save_every = int(test_overrides.get("save_every", save_every))
         save_seconds = float(test_overrides.get("save_seconds", save_seconds))
         for k in ("total_steps", "milestone_every", "crop"):
@@ -208,8 +210,8 @@ def train(fold, data_dir, run_dir, device_str="auto", stop_after_steps=0, test_o
     except RuntimeError as exc:
         if "out of memory" in str(exc).lower():
             raise RuntimeError(
-                "HẾT BỘ NHỚ GPU. Không giảm batch hay crop. Hãy đóng ứng dụng khác và chạy lại lệnh cũ; "
-                "nếu vẫn lỗi thì cần máy nhiều bộ nhớ hơn. Chi tiết: " + str(exc)) from exc
+                "OUT OF GPU MEMORY. Do not reduce batch size or crop. Close other applications and rerun the same command; "
+                "if the error persists, a machine with more memory is required. Details: " + str(exc)) from exc
         raise
 
 
@@ -226,13 +228,13 @@ def _train(protocol, bank, run_dir, device, stop_after_steps, save_every, save_s
     state = load_latest(run_dir)
     if state is not None and state["protocol"] != protocol:
         changed = sorted(k for k in set(state["protocol"]) | set(protocol) if state["protocol"].get(k) != protocol.get(k))
-        raise ValueError(f"Từ chối chạy tiếp: thiết lập khác với checkpoint: {', '.join(changed)}")
+        raise ValueError(f"Resume refused: settings differ from checkpoint: {', '.join(changed)}")
     model = build_model(protocol, device, ds[0])
     ema = init_ema(model.netG, device)
     start = 0
     if state is not None:
         start = restore(model, ema, state, device)
-        print(f"Chạy tiếp từ bước {start}.", flush=True)
+        print(f"Resuming from step {start}.", flush=True)
     del state
     end = min(total, stop_after_steps) if stop_after_steps > 0 else total
 
@@ -272,7 +274,7 @@ def _train(protocol, bank, run_dir, device, stop_after_steps, save_every, save_s
                         if n % 500 == 0 or n == end or bad:
                             print(json.dumps(row), flush=True)
                     if bad or save:
-                        assert_finite(model, ema, losses, n)
+                        assert_finite(run_dir, model, ema, losses, n)
                 if milestone:
                     atomic_torch_save(run_dir / f"gen_{n:06d}_ema.pt", cpu_state(ema))
                     atomic_torch_save(run_dir / f"gen_{n:06d}_raw.pt", cpu_state(model.netG.state_dict()))
@@ -280,13 +282,13 @@ def _train(protocol, bank, run_dir, device, stop_after_steps, save_every, save_s
                     save_latest(run_dir, pack(model, ema, n, protocol, device))
                     last_save = time.monotonic()
                 if stop.hit and n < end:
-                    print(f"Đã lưu ở bước {n}. Chạy lại đúng lệnh cũ để tiếp tục.", flush=True)
+                    print(f"Saved at step {n}. Rerun the same command to resume.", flush=True)
                     raise KeyboardInterrupt
 
     expected = [f"gen_{s:06d}_{k}.pt" for s in range(milestone_every, step_now + 1, milestone_every) for k in KINDS]
     missing = [name for name in expected if not (run_dir / name).is_file()]
     if missing:
-        raise RuntimeError(f"Thiếu tệp bộ sinh đã xuất: {', '.join(missing)}. Không xóa tệp trong thư mục runs.")
+        raise RuntimeError(f"Missing exported generator files: {', '.join(missing)}. Do not delete files in runs.")
     return {
         "final_step": step_now,
         "total_steps": total,
